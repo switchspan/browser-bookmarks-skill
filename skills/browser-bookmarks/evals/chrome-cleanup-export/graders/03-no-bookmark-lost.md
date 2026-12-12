@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-Every distinct page bookmarked in the original Chrome profile is still present in bookmarks-cleaned.html
+Every distinct input URL survives except for requested tracking cleanup. Preserve fragments, schemes, hosts, ports, paths, and the order and encoding of unrelated query fields.

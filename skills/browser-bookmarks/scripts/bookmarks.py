@@ -148,8 +148,8 @@ def is_web(url):
     return url.lower().startswith(("http://", "https://"))
 
 
-def normalize_url(url):
-    """Key used for duplicate detection. Two URLs with the same key open the same page."""
+def possible_key(url):
+    """Lossy comparison for review only, never proof of equivalence."""
     try:
         parts = urllib.parse.urlsplit(url.strip())
     except ValueError:
@@ -159,7 +159,10 @@ def normalize_url(url):
     host = (parts.hostname or "").lower()
     if host.startswith("www."):
         host = host[4:]
-    port = parts.port
+    try:
+        port = parts.port
+    except ValueError:
+        return url
     if port and port not in (80, 443):
         host = f"{host}:{port}"
     path = re.sub(r"/{2,}", "/", parts.path or "/")
@@ -178,15 +181,16 @@ def normalize_url(url):
 
 def strip_tracking(url):
     """Drop tracking query parameters (utm_*, fbclid, ...) and leave the rest of the URL alone."""
-    try:
-        parts = urllib.parse.urlsplit(url)
-    except ValueError:
+    if not is_web(url):
         return url
-    if not parts.query or parts.scheme.lower() not in ("http", "https"):
+    before, hash_mark, fragment = url.partition("#")
+    base, _, query = before.partition("?")
+    fields = query.split("&")
+    kept = [field for field in fields
+            if not TRACKING_PARAMS.match(urllib.parse.unquote_plus(field.partition("=")[0]))]
+    if len(kept) == len(fields):
         return url
-    q = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-         if not TRACKING_PARAMS.match(k)]
-    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(q)))
+    return base + ("?" + "&".join(kept) if kept else "") + hash_mark + fragment
 
 
 IMPORT_FOLDER_RE = re.compile(r"^(imported|from (firefox|chrome|safari|brave|edge|ie)|"
@@ -739,11 +743,22 @@ def classify_bookmark(url, work_doms, personal_doms):
     return None, None
 
 
-def find_duplicates(doc):
+def find_duplicates(doc, possible=False):
     groups = {}
     for path, n in bookmarks(doc):
-        groups.setdefault(normalize_url(n["url"]), []).append(("/".join(path), n))
+        key = possible_key(n["url"]) if possible else n["url"]
+        groups.setdefault(key, []).append((path, n))
     return {k: v for k, v in groups.items() if len(v) > 1}
+
+
+def bookmark_info(path, node):
+    return {"folder": "/".join(path), "title": node["title"], "url": node["url"],
+            "id": node["id"], "source": node.get("source")}
+
+
+def duplicate_report(groups, limit):
+    return [{"key": key, "copies": [bookmark_info(path, n) for path, n in items]}
+            for key, items in list(groups.items())[:limit]]
 
 
 def cmd_analyze(args):
@@ -751,6 +766,8 @@ def cmd_analyze(args):
     cfg = load_config()
     bms = bookmarks(doc)
     dupes = find_duplicates(doc)
+    possible = {key: items for key, items in find_duplicates(doc, possible=True).items()
+                if len({n["url"] for _, n in items}) > 1}
     folders = {}
     empty, deep = [], []
     for path, n in walk_doc(doc):
@@ -782,16 +799,15 @@ def cmd_analyze(args):
         "sources": doc["sources"],
         "totals": {"bookmarks": len(bms), "folders": len(folders),
                    "duplicate_groups": len(dupes),
+                   "possible_duplicate_groups": len(possible),
                    "redundant_copies": sum(len(v) - 1 for v in dupes.values()),
                    "empty_folders": len(empty), "untitled": sum(1 for _, n in bms if not n["title"].strip()),
                    "non_web": sum(1 for _, n in bms if not is_web(n["url"]))},
         "contexts": sorted({n.get("context", "unknown") for _, n in bms}),
         "work_domains_used": sorted(wd),
         "context_mismatches": mismatches,
-        "duplicates": [{"key": k, "copies": [{"folder": f, "title": n["title"], "url": n["url"],
-                                              "id": n["id"], "source": n.get("source")}
-                                             for f, n in v]}
-                       for k, v in list(dupes.items())[: args.max_dupes]],
+        "duplicates": duplicate_report(dupes, args.max_dupes),
+        "possible_duplicates": duplicate_report(possible, args.max_dupes),
         "empty_folders": empty,
         "deep_folders": deep,
         "folders": folders,
@@ -817,20 +833,13 @@ def prune_empty(folder):
 def cmd_dedupe(args):
     doc = load_doc(args.input)
     order = {r: i for i, r in enumerate(ROOTS)}
-    cleaned = 0
-    if not args.keep_tracking:
-        for _, n in bookmarks(doc):
-            u = strip_tracking(n["url"])
-            cleaned += u != n["url"]
-            n["url"] = u
-
-    groups = {}
-    for path, n in bookmarks(doc):
-        groups.setdefault(normalize_url(n["url"]), []).append((path, n))
+    if args.include_possible and not args.log:
+        die("--include-possible requires --log")
+    if args.log and Path(args.log).resolve() in (Path(args.input).resolve(), Path(args.output).resolve()):
+        die("--log must differ from the input and output files")
     drop, log = set(), []
-    for key, items in groups.items():
-        if len(items) < 2:
-            continue
+    groups = find_duplicates(doc, possible=args.include_possible)
+    for items in groups.values():
         # Keep the copy a person filed most deliberately: toolbar first, then not inside an
         # "Imported from ..." dump, then the deepest folder, then a real title, then the oldest.
         items.sort(key=lambda pn: (order[pn[0][0]],
@@ -840,14 +849,10 @@ def cmd_dedupe(args):
         keep = items[0][1]
         if not keep["title"].strip():
             keep["title"] = next((n["title"] for _, n in items if n["title"].strip()), "")
-        if is_web(keep["url"]) and keep["url"].startswith("http://"):
-            https = next((n["url"] for _, n in items if n["url"].startswith("https://")), None)
-            keep["url"] = https or keep["url"]
         for path, n in items[1:]:
             drop.add(id(n))
-            log.append({"kept": {"folder": "/".join(items[0][0]), "url": keep["url"]},
-                        "removed": {"folder": "/".join(path), "title": n["title"], "url": n["url"],
-                                    "source": n.get("source")}})
+            log.append({"kept": bookmark_info(items[0][0], keep),
+                        "removed": bookmark_info(path, n)})
 
     def filt(folder):
         folder["children"] = [c for c in folder["children"] if id(c) not in drop]
@@ -859,9 +864,15 @@ def cmd_dedupe(args):
         filt(doc["roots"][r])
         if args.prune_empty:
             prune_empty(doc["roots"][r])
-    dump_json(doc, args.output)
+    cleaned = 0
+    if args.strip_tracking:
+        for _, n in bookmarks(doc):
+            u = strip_tracking(n["url"])
+            cleaned += u != n["url"]
+            n["url"] = u
     if args.log:
         dump_json(log, args.log)
+    dump_json(doc, args.output)
     print(f"removed {len(log)} duplicate bookmarks, stripped tracking parameters from {cleaned} "
           f"URLs -> {args.output}", file=sys.stderr)
 
@@ -1351,7 +1362,10 @@ def main(argv=None):
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--log", help="write a JSON list of what was removed")
     p.add_argument("--prune-empty", action="store_true", help="also drop folders left empty")
-    p.add_argument("--keep-tracking", action="store_true", help="do not strip utm_*/fbclid/... params")
+    p.add_argument("--include-possible", action="store_true", help="also merge heuristic matches (requires --log)")
+    tracking = p.add_mutually_exclusive_group()
+    tracking.add_argument("--strip-tracking", action="store_true", help="remove tracking fields after dedupe")
+    tracking.add_argument("--keep-tracking", action="store_true", help="preserve original URLs (default)")
     p.set_defaults(func=cmd_dedupe)
 
     p = sub.add_parser("checklinks", help="check URLs over the network (opt-in)")

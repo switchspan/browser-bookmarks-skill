@@ -36,7 +36,7 @@ The agent then follows this workflow:
 1. **Discover** every browser profile on the machine and label it `work`, `personal` or `unknown`. The label comes from the signed-in account (a Google Workspace or company email domain means work; gmail, outlook, icloud and similar mean personal) and from the profile name. You confirm the labels once, and they're saved to `~/.config/browser-bookmarks/contexts.json`.
 2. **Analyze** each profile: duplicates, empty and very deep folders, untitled bookmarks, top domains, and bookmarks that look like they belong to the other context (for example, the company Jira in a personal profile).
 3. **Clean up**, using only the operations you ask for:
-   - **Dedupe:** compares normalized URLs, so http/https, `www.`, trailing slashes and tracking parameters don't hide duplicates. It keeps the copy you filed most deliberately and strips `utm_*`, `fbclid` and similar parameters.
+   - **Dedupe:** keeps the best-filed copy of each exact URL. Review `possible_duplicates` in the analysis before opting into broader matching with `--include-possible --log removed.json`. This can collapse distinct destinations. Tracking cleanup is now opt-in with `--strip-tracking`.
    - **Dead links (opt-in, network):** only clear failures (404, 410, DNS failure) are moved to a "Dead links (review)" folder, and nothing is deleted. Bot-blocks, login walls and work intranet hosts aren't treated as dead.
    - **Organize:** the agent proposes a short folder taxonomy from your domains and titles. You approve it, and a rules file applies it. The toolbar is left as you built it.
    - **Merge** across browsers or profiles.
