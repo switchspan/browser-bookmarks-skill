@@ -54,7 +54,7 @@ python3 "$BM" analyze /tmp/bm/brave-work.json -o /tmp/bm/brave-work.report.json
 
 `read` also takes `--file` for any `Bookmarks` JSON, `places.sqlite`, `Bookmarks.plist` or exported `bookmarks.html`. It reads a copy of the file, so the browser can stay open while you read.
 
-The report holds: totals, duplicate groups (by normalized URL, so http/https, `www.`, trailing slashes and tracking parameters are ignored), empty and very deep folders, the current folder list with counts, top domains with sample titles, and context mismatches. Read the report rather than the full tree. Large libraries run to thousands of bookmarks, so open the tree only for specific lookups (for example, to find ids for `overrides`).
+The report holds: totals, exact URL groups (`duplicates`), heuristic matches (`possible_duplicates`, which can include different schemes, hosts, fragments, paths and query strings), empty and very deep folders, the current folder list with counts, top domains with sample titles, and context mismatches. Read the report rather than the full tree. Large libraries run to thousands of bookmarks, so open the tree only for specific lookups (for example, to find ids for `overrides`).
 
 Summarize the findings for the user in a few lines: how many bookmarks, how many duplicates, empty folders, mismatches, and what the current structure looks like.
 
@@ -62,7 +62,7 @@ Summarize the findings for the user in a few lines: how many bookmarks, how many
 
 Run only the operations the user wants:
 
-**Dedupe.** `dedupe in.json -o out.json --log removed.json --prune-empty`. It keeps the copy the user filed most deliberately: the toolbar first, then a folder that isn't an "Imported from…" dump, then the deepest folder, then a real title, then the oldest. It prefers the https URL, and strips `utm_*`, `fbclid` and similar tracking parameters from every URL (`--keep-tracking` disables that). Show the user a sample of what was removed.
+**Dedupe.** `dedupe in.json -o out.json --log removed.json --prune-empty`. It keeps the copy the user filed most deliberately: the toolbar first, then a folder that isn't an "Imported from…" dump, then the deepest folder, then a real title, then the oldest. Only exact URL matches are removed by default. Report possible duplicates separately. Use `--include-possible` only with explicit approval for all suggested matches and a separate `--log` file. The log identifies both copies by original URL, id, source and folder. Show a sample of removals. Use `--strip-tracking` only when requested. It removes tracking fields after matching and can change signed links. `--keep-tracking` remains the default.
 
 **Dead links** (network, opt-in; tell the user first that it contacts every site). `checklinks in.json --results links.json -o out.json` moves only clear failures (404, 410, DNS failure, connection refused) into `other/Dead links (review)` and never deletes. Results marked `uncertain` (403, 429, timeouts, TLS errors) are usually bot-blocking or login walls, not dead sites, so leave them in place and just list them. Work and intranet hosts are skipped by default, because off the VPN they all look dead. If most links fail, suspect the network, not the bookmarks.
 

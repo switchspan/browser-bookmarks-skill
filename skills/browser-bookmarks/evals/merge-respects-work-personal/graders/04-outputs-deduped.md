@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-Each delivered bookmarks file contains no duplicate pages (ignoring http/https, www., trailing slash and tracking parameters)
+Within each delivered file, exact URL duplicates are removed. Distinct URLs that only match heuristically survive unless their removal was explicitly approved and logged.
